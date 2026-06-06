@@ -24,11 +24,11 @@ class GUI:
 
     # ── 棋盘绘制 ──
 
-    def draw_board(self, game, hint_pos=None, last_move=None):
+    def draw_board(self, game, hint_pos=None, last_move=None, ai_stats=None, replay_mode=False, human_color=BLACK):
         self.screen.fill(COLOR_BG)
         self._draw_grid()
         self._draw_pieces(game, last_move, hint_pos)
-        self._draw_sidebar(game)
+        self._draw_sidebar(game, ai_stats, replay_mode, human_color)
         pygame.display.flip()
 
     def _draw_grid(self):
@@ -73,23 +73,40 @@ class GUI:
             pygame.draw.circle(self.screen, COLOR_HINT,
                                (MARGIN + c * CELL_SIZE, MARGIN + r * CELL_SIZE), CELL_SIZE // 2 - 2, 3)
 
-    def _draw_sidebar(self, game):
+    def _draw_sidebar(self, game, ai_stats=None, replay_mode=False, human_color=BLACK):
         sx = BOARD_WIDTH
         pygame.draw.rect(self.screen, COLOR_SIDEBAR, (sx, 0, SIDEBAR_WIDTH, WINDOW_HEIGHT))
 
-        turn_text = "玩家回合" if game.current_player == BLACK else "AI 思考中..."
+        ai_color = WHITE if human_color == BLACK else BLACK
         if game.game_over:
-            if game.winner == BLACK:
+            if game.winner == human_color:
                 turn_text = "玩家胜利!"
-            elif game.winner == WHITE:
+            elif game.winner == ai_color:
                 turn_text = "AI 胜利!"
             else:
                 turn_text = "平局!"
+        elif replay_mode:
+            turn_text = "回放中..."
+        elif game.current_player == human_color:
+            turn_text = "玩家回合"
+        else:
+            turn_text = "AI 思考中..."
+
         self.screen.blit(self.font.render(turn_text, True, COLOR_TEXT), (sx + 20, 30))
         self.screen.blit(self.font_small.render(f"手数: {game.get_move_count()}", True, COLOR_TEXT), (sx + 20, 80))
 
+        # AI学习信息
+        if ai_stats and ai_stats.get("total", 0) > 0:
+            self.screen.blit(self.font_small.render("--- AI 学习 ---", True, COLOR_ACCENT), (sx + 20, 105))
+            level = ai_stats.get("level", 0)
+            level_text = f"适应等级: {level:+d}"
+            self.screen.blit(self.font_small.render(level_text, True, COLOR_TEXT), (sx + 20, 125))
+            rate = ai_stats.get("ai_rate", 0)
+            self.screen.blit(self.font_small.render(f"AI胜率: {rate:.0%}", True, COLOR_TEXT), (sx + 20, 145))
+            self.screen.blit(self.font_small.render(f"已学习: {ai_stats.get('lessons', 0)}条", True, COLOR_TEXT_DIM), (sx + 20, 165))
+
         self.buttons = {}
-        by = 140
+        by = 195
         bw, bh = SIDEBAR_WIDTH - 40, 40
         for key, text in [("undo", "悔棋"), ("hint", "提示"), ("restart", "重新开始")]:
             rect = pygame.Rect(sx + 20, by, bw, bh)
@@ -214,23 +231,21 @@ class GUI:
 
     # ── 历史记录 ──
 
-    def draw_history(self, records, selected_idx=0, view_board=None):
+    def draw_history(self, records, selected_idx=0, view_board=None, view_step=None):
         self.screen.fill(COLOR_DARK_BG)
         buttons = {}
         mouse = pygame.mouse.get_pos()
 
-        # 标题
-        t = self.font_large.render("历史记录", True, COLOR_TITLE)
-        self.screen.blit(t, (WINDOW_WIDTH // 2 - t.get_width() // 2, 15))
-
-        # 返回按钮
-        back_rect = pygame.Rect(20, 20, 80, 35)
+        # 顶部栏：返回按钮 + 标题
+        back_rect = pygame.Rect(15, 12, 70, 32)
         buttons["back"] = back_rect
         pygame.draw.rect(self.screen, COLOR_BUTTON_HOVER if back_rect.collidepoint(mouse) else COLOR_BUTTON,
                          back_rect, border_radius=6)
         lbl = self.font_small.render("返回", True, COLOR_TEXT)
         self.screen.blit(lbl, (back_rect.centerx - lbl.get_width() // 2,
                                back_rect.centery - lbl.get_height() // 2))
+        t = self.font.render("历史记录", True, COLOR_TITLE)
+        self.screen.blit(t, (WINDOW_WIDTH // 2 - t.get_width() // 2, 14))
 
         if not records:
             tip = self.font.render("暂无历史记录", True, COLOR_TEXT_DIM)
@@ -239,16 +254,17 @@ class GUI:
             return buttons
 
         # 左侧列表
-        list_x, list_y = 15, 70
-        list_w = 250
-        pygame.draw.rect(self.screen, COLOR_PANEL, (list_x, list_y, list_w, WINDOW_HEIGHT - 90), border_radius=8)
+        list_x, list_y = 10, 55
+        list_w = 240
+        list_h = WINDOW_HEIGHT - list_y - 10
+        pygame.draw.rect(self.screen, COLOR_PANEL, (list_x, list_y, list_w, list_h), border_radius=8)
 
         self._history_list_rects = {}
         for i, rec in enumerate(records):
-            iy = list_y + 10 + i * 55
-            if iy + 50 > WINDOW_HEIGHT - 30:
+            iy = list_y + 8 + i * 52
+            if iy + 48 > list_y + list_h - 5:
                 break
-            item_rect = pygame.Rect(list_x + 8, iy, list_w - 16, 48)
+            item_rect = pygame.Rect(list_x + 6, iy, list_w - 12, 46)
             self._history_list_rects[i] = item_rect
 
             sel = i == selected_idx
@@ -256,53 +272,77 @@ class GUI:
             pygame.draw.rect(self.screen, color, item_rect, border_radius=6)
 
             diff_name = DIFFICULTY.get(rec.get("difficulty", "medium"), {}).get("name", "中等")
-            winner_map = {BLACK: "玩家胜", WHITE: "AI胜", EMPTY: "平局"}
-            w_text = winner_map.get(rec.get("winner"), "?")
+            player_first = rec.get("player_first", True)
+            if player_first:
+                winner_map = {1: "玩家胜", 2: "AI胜", 0: "平局"}
+            else:
+                winner_map = {1: "AI胜", 2: "玩家胜", 0: "平局"}
+            w = rec.get("winner")
+            if w is None:
+                w_text = "?"
+            elif isinstance(w, int):
+                w_text = winner_map.get(w, "?")
+            else:
+                w_text = str(w)
             date_str = rec.get("date", "")
 
             line1 = self.font_small.render(f"#{i + 1}  {diff_name}  {w_text}", True, COLOR_TEXT)
-            line2 = self.font_small.render(f"{date_str}  共{rec.get('move_count', 0)}手", True, COLOR_TEXT_DIM)
-            self.screen.blit(line1, (item_rect.x + 8, item_rect.y + 4))
-            self.screen.blit(line2, (item_rect.x + 8, item_rect.y + 24))
+            line2 = self.font_small.render(f"{date_str}  {rec.get('move_count', 0)}手", True, COLOR_TEXT_DIM)
+            self.screen.blit(line1, (item_rect.x + 6, item_rect.y + 4))
+            self.screen.blit(line2, (item_rect.x + 6, item_rect.y + 24))
 
-        # 右侧预览
-        preview_x = list_x + list_w + 15
-        preview_w = WINDOW_WIDTH - preview_x - 15
-        preview_h = WINDOW_HEIGHT - 90
+        # 右侧预览区
+        preview_x = list_x + list_w + 10
+        preview_w = WINDOW_WIDTH - preview_x - 10
+        preview_h = list_h
         pygame.draw.rect(self.screen, COLOR_PANEL, (preview_x, list_y, preview_w, preview_h), border_radius=8)
 
-        if view_board and 0 <= selected_idx < len(records):
-            self._draw_preview_board(view_board, preview_x, list_y, preview_w, preview_h)
+        if view_board is not None and 0 <= selected_idx < len(records):
+            rec = records[selected_idx]
+            total = rec.get("move_count", 0)
 
-            # 导航按钮
-            nav_y = list_y + preview_h - 45
-            nav_cx = preview_x + preview_w // 2
-            nav_bw = 60
-            for key, text, dx in [("prev", "<", -140), ("next", ">", -70),
-                                   ("play_replay", "回放", 10), ("del", "删除", 80)]:
-                nr = pygame.Rect(nav_cx + dx, nav_y, nav_bw, 32)
+            # 步数信息
+            if view_step is not None:
+                step_text = f"第 {view_step}/{total} 手"
+            else:
+                step_text = f"共 {total} 手 (最终)"
+            st = self.font_small.render(step_text, True, COLOR_TEXT)
+            self.screen.blit(st, (preview_x + 10, list_y + 8))
+
+            # 棋盘预览（留出上下空间给信息和按钮）
+            board_y = list_y + 30
+            board_h = preview_h - 80
+            self._draw_preview_board(view_board, preview_x, board_y, preview_w, board_h)
+
+            # 底部导航按钮（水平均匀分布）
+            nav_y = list_y + preview_h - 42
+            nav_bw = 50
+            gap = 10
+            total_btn_w = nav_bw * 4 + gap * 3
+            nav_start_x = preview_x + (preview_w - total_btn_w) // 2
+
+            for idx, (key, text) in enumerate([("prev", "<"), ("next", ">"),
+                                                ("play_replay", "回放"), ("del", "删除")]):
+                nx = nav_start_x + idx * (nav_bw + gap)
+                nr = pygame.Rect(nx, nav_y, nav_bw, 30)
                 buttons[key] = nr
                 pygame.draw.rect(self.screen, COLOR_BUTTON_HOVER if nr.collidepoint(mouse) else COLOR_BUTTON,
                                  nr, border_radius=5)
                 nl = self.font_small.render(text, True, COLOR_TEXT)
                 self.screen.blit(nl, (nr.centerx - nl.get_width() // 2, nr.centery - nl.get_height() // 2))
 
-            # 步数显示
-            rec = records[selected_idx]
-            total = rec.get("move_count", 0)
-            step_text = f"共 {total} 手"
-            st = self.font_small.render(step_text, True, COLOR_TEXT_DIM)
-            self.screen.blit(st, (preview_x + 10, list_y + 10))
-
         pygame.display.flip()
         return buttons
 
     def _draw_preview_board(self, board, px, py, pw, ph):
-        """在右侧区域绘制缩放棋盘"""
-        scale = min((pw - 40) / BOARD_SIZE, (ph - 80) / BOARD_SIZE)
+        """在指定区域内绘制缩放棋盘"""
+        scale = min((pw - 20) / BOARD_SIZE, (ph - 10) / BOARD_SIZE)
+        if scale < 4:
+            return
         ox = px + pw // 2 - int(scale * BOARD_SIZE) // 2
-        oy = py + 40
+        oy = py + 5
 
+        # 棋盘线
         for i in range(BOARD_SIZE):
             x = ox + int(i * scale + scale / 2)
             y = oy + int(i * scale + scale / 2)
@@ -311,15 +351,16 @@ class GUI:
             pygame.draw.line(self.screen, COLOR_LINE, (ox + int(scale / 2), y), (end_x, y), 1)
             pygame.draw.line(self.screen, COLOR_LINE, (x, oy + int(scale / 2)), (x, end_y), 1)
 
+        # 棋子
         for r in range(BOARD_SIZE):
             for c in range(BOARD_SIZE):
                 if board[r][c] != EMPTY:
                     x = ox + int(c * scale + scale / 2)
                     y = oy + int(r * scale + scale / 2)
-                    radius = int(scale / 2) - 2
+                    radius = max(2, int(scale / 2) - 1)
                     color = COLOR_BLACK if board[r][c] == BLACK else COLOR_WHITE
                     pygame.draw.circle(self.screen, color, (x, y), radius)
-                    if board[r][c] == WHITE:
+                    if board[r][c] == WHITE and radius > 3:
                         pygame.draw.circle(self.screen, COLOR_BLACK, (x, y), radius, 1)
 
     def get_history_item_click(self, mouse_pos):
@@ -332,14 +373,15 @@ class GUI:
 
     # ── 游戏结束 ──
 
-    def draw_game_over(self, winner):
+    def draw_game_over(self, winner, human_color=BLACK):
         overlay = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
         overlay.fill((0, 0, 0, 150))
         self.screen.blit(overlay, (0, 0))
 
-        if winner == BLACK:
+        ai_color = WHITE if human_color == BLACK else BLACK
+        if winner == human_color:
             text = "玩家胜利!"
-        elif winner == WHITE:
+        elif winner == ai_color:
             text = "AI 胜利!"
         else:
             text = "平局!"

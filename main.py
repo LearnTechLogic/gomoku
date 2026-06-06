@@ -16,9 +16,10 @@ def ensure_save_dir():
 
 def save_game(game_data):
     ensure_save_dir()
-    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    now = datetime.datetime.now()
+    ts = now.strftime("%Y%m%d_%H%M%S_%f")
     path = os.path.join(SAVE_DIR, f"game_{ts}.json")
-    game_data["date"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    game_data["date"] = now.strftime("%Y-%m-%d %H:%M")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(game_data, f, ensure_ascii=False, indent=2)
 
@@ -27,7 +28,7 @@ def load_all_records():
     ensure_save_dir()
     records = []
     for fname in sorted(os.listdir(SAVE_DIR), reverse=True):
-        if fname.endswith(".json"):
+        if fname.startswith("game_") and fname.endswith(".json"):
             path = os.path.join(SAVE_DIR, fname)
             try:
                 with open(path, "r", encoding="utf-8") as f:
@@ -121,7 +122,7 @@ def run_history_viewer(gui):
             else:
                 view_board = build_board_from_moves(moves)
 
-        buttons = gui.draw_history(records, selected_idx, view_board)
+        buttons = gui.draw_history(records, selected_idx, view_board, view_step)
 
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
@@ -176,6 +177,7 @@ def run_replay(gui, rec):
     if not moves:
         return
 
+    human_color = BLACK if rec.get("player_first", True) else WHITE
     step = 0
     auto_play = True
     last_tick = pygame.time.get_ticks()
@@ -195,6 +197,8 @@ def run_replay(gui, rec):
         tmp_game = Game()
         tmp_game.board = board
         tmp_game.history = moves[:step]
+        if step < len(moves):
+            tmp_game.current_player = moves[step][2]
         if step > 0:
             last_r, last_c, _ = moves[step - 1]
             # 检查是否有人赢了
@@ -210,7 +214,7 @@ def run_replay(gui, rec):
         if step >= len(moves):
             status += "  [结束]"
 
-        gui.draw_board(tmp_game, last_move=moves[step - 1][:2] if step > 0 else None)
+        gui.draw_board(tmp_game, last_move=moves[step - 1][:2] if step > 0 else None, replay_mode=True, human_color=human_color)
 
         # 绘制状态栏
         pygame.draw.rect(gui.screen, (0, 0, 0), (0, WINDOW_HEIGHT - 35, WINDOW_WIDTH, 35))
@@ -242,6 +246,7 @@ def run_replay(gui, rec):
 def run_game(gui, difficulty, player_first):
     game = Game()
     ai_color = WHITE if player_first else BLACK
+    human_color = BLACK if player_first else WHITE
     ai = AI(difficulty=difficulty, ai_color=ai_color)
 
     hint_pos = None
@@ -253,40 +258,49 @@ def run_game(gui, difficulty, player_first):
             game.make_move(ai_move[0], ai_move[1], ai_color)
             last_move = ai_move
 
-    running = True
-    while running:
-        gui.draw_board(game, hint_pos=hint_pos, last_move=last_move)
+    def draw():
+        ai_stats = ai.learning.get_stats()
+        gui.draw_board(game, hint_pos=hint_pos, last_move=last_move, ai_stats=ai_stats, human_color=human_color)
 
-        # AI 回合
-        if not game.game_over and game.current_player == ai_color:
-            gui.draw_board(game, hint_pos=None, last_move=last_move)
-            pygame.display.flip()
-            for ev in pygame.event.get():
-                if ev.type == pygame.QUIT:
-                    return "quit"
-            ai_move = ai.get_move(game)
-            if ai_move:
-                game.make_move(ai_move[0], ai_move[1], ai_color)
-                last_move = ai_move
-                hint_pos = None
-
-        # 游戏结束
+    draw()
+    while True:
+        # 1) 游戏结束 → 退出
         if game.game_over:
-            # 保存对局
             save_game(game.get_game_data(difficulty, player_first))
-            result = run_game_over(gui, game)
+            ai.record_game_result(game, difficulty, player_first)
+            result = run_game_over(gui, game, human_color)
             if result == "restart":
                 return "restart"
             elif result == "menu":
                 return "menu"
-            running = False
-            continue
+            return "quit"
 
+        # 2) AI 回合
+        if game.current_player == ai_color:
+            draw()  # "AI思考中..."
+
+            def ai_refresh():
+                pygame.event.get()
+                pygame.display.flip()
+                gui.clock.tick(60)
+
+            ai_move = ai.get_move(game, refresh_callback=ai_refresh)
+            
+            if ai_move:
+                game.make_move(ai_move[0], ai_move[1], ai_color)
+                last_move = ai_move
+                hint_pos = None
+            
+            draw()  # AI落子后刷新，显示结果
+            gui.clock.tick(30)
+            continue  # 回到顶部检查 game_over
+
+        # 3) 玩家回合：处理事件
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 return "quit"
 
-            if event.type == pygame.MOUSEBUTTONDOWN and not game.game_over:
+            if event.type == pygame.MOUSEBUTTONDOWN:
                 pos = event.pos
 
                 btn = gui.check_button_click(pos)
@@ -294,30 +308,30 @@ def run_game(gui, difficulty, player_first):
                     if game.undo_two_moves():
                         last_move = game.history[-1][:2] if game.history else None
                         hint_pos = None
+                        draw()
                     continue
                 elif btn == "hint":
-                    if game.current_player != ai_color:
-                        hint_pos = ai.get_hint(game)
+                    hint_pos = ai.get_hint(game, refresh_callback=lambda: (pygame.event.get(), gui.clock.tick(60)))
+                    draw()
                     continue
                 elif btn == "restart":
                     return "restart"
 
-                if game.current_player != ai_color:
-                    board_pos = gui.get_board_pos(pos)
-                    if board_pos:
-                        row, col = board_pos
-                        if game.make_move(row, col):
-                            last_move = (row, col)
-                            hint_pos = None
+                # 玩家落子
+                board_pos = gui.get_board_pos(pos)
+                if board_pos:
+                    row, col = board_pos
+                    if game.make_move(row, col):
+                        last_move = (row, col)
+                        hint_pos = None
+                        draw()  # 立即刷新
 
         gui.clock.tick(30)
 
-    return "quit"
 
-
-def run_game_over(gui, game):
+def run_game_over(gui, game, human_color=BLACK):
     while True:
-        buttons = gui.draw_game_over(game.winner)
+        buttons = gui.draw_game_over(game.winner, human_color)
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 return "quit"

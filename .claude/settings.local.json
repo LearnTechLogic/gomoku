@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c ' *)",
+      "Bash(python -c \"import ast; import learning; import ai; print\\('All imports OK'\\)\")",
+      "Bash(python -c \"import main; import gui; import ai; print\\('All imports OK'\\)\")",
+      "Bash(python -c \"import main; import gui; import ai; print\\('OK'\\)\")"
+    ]
+  }
+}
