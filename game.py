@@ -59,6 +59,7 @@ class Game:
                     return False
         return True
 
+    "棋盘胜负判定"
     def check_win(self, row, col):
         """检查是否形成五连，返回五连坐标列表或None。
         只在实际棋盘上判断，与AI搜索评分无关。"""

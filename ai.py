@@ -28,6 +28,7 @@ class AI:
         self._zobrist = [[[rng.getrandbits(64) for _ in range(3)]
                           for _ in range(BOARD_SIZE)] for _ in range(BOARD_SIZE)]
 
+    # 落点决策
     def get_move(self, game, refresh_callback=None):
         self.nodes_searched = 0
         # 保留跨步TT，限制大小防止内存膨胀
@@ -57,6 +58,7 @@ class AI:
         """对局结束后记录学习数据"""
         self.learning.record_game(game, difficulty, player_first)
 
+    # 静态开局库
     def _check_opening_book(self, game):
         move_count = game.get_move_count()
         if move_count == 0:
@@ -66,19 +68,26 @@ class AI:
         key = tuple(game.history[i][:2] for i in range(len(game.history)))
         return OPENING_BOOK.get(key)
 
+    # 算法搜索
     def _search(self, game, refresh_callback=None):
         best_move = None
         best_score = -float("inf")
 
+        # 生成候选点
         original_board = [row[:] for row in game.board]
         candidates = self._get_candidate_moves(game.board)
         base_hash = self._board_hash(game.board)
 
         for i, (row, col) in enumerate(candidates):
+            # 模拟落子
             game.board[row][col] = self.ai_color
+
+            # 递归评估（Minimax + α-β剪枝）
             child_hash = base_hash ^ self._zobrist[row][col][self.ai_color]
             score = self._minimax(game, self.max_depth - 1, -float("inf"), float("inf"), False, child_hash)
             game.board[row][col] = EMPTY
+
+            # 寻找最佳走法
             if score > best_score:
                 best_score = score
                 best_move = (row, col)
@@ -136,6 +145,7 @@ class AI:
     def _minimax(self, game, depth, alpha, beta, is_max, board_hash):
         self.nodes_searched += 1
 
+        # 置换表查询（记忆化加速）
         if board_hash in self.transposition_table:
             tt_depth, tt_score, tt_flag = self.transposition_table[board_hash]
             if tt_depth >= depth:
@@ -146,6 +156,7 @@ class AI:
                 elif tt_flag == -1 and tt_score <= alpha:
                     return tt_score
 
+        # 终止条件：深度为0或无子可下
         if depth == 0:
             score = self._evaluate(game.board)
             self._store_tt(board_hash, depth, score, 0)
@@ -155,12 +166,14 @@ class AI:
         if not candidates:
             return self._evaluate(game.board)
 
-        if is_max:
+        if is_max:  # AI回合：最大化得分
             max_score = -float("inf")
             for row, col in candidates:
                 game.board[row][col] = self.ai_color
                 new_hash = board_hash ^ self._zobrist[row][col][self.ai_color]
                 win = self._check_five(game.board, row, col, self.ai_color)
+
+                # 五连检测（立即返回）
                 if win:
                     game.board[row][col] = EMPTY
                     self._store_tt(board_hash, depth, SCORE_FIVE, 0)
@@ -173,7 +186,7 @@ class AI:
                     break
             self._store_tt(board_hash, depth, max_score, 1 if max_score >= beta else 0)
             return max_score
-        else:
+        else:   # 玩家回合：最小化得分
             min_score = float("inf")
             for row, col in candidates:
                 game.board[row][col] = self.human_color
@@ -266,11 +279,22 @@ class AI:
             for c in range(BOARD_SIZE):
                 if board[r][c] == self.ai_color:
                     ai_score += self._evaluate_point_fast(board, r, c, self.ai_color)
+                    # 成功经验奖励
+                    ai_score += self.learning.get_win_bonus(board, r, c)
                 elif board[r][c] == self.human_color:
                     human_score += self._evaluate_point_fast(board, r, c, self.human_color)
+                    # 失败教训惩罚
+                    human_score -= self.learning.get_loss_penalty(board, r, c)
 
         adapt = self.learning.data.get("adapt_level", 0)
-        return ai_score - human_score * (1.1 + adapt * 0.05)
+        result = ai_score - human_score * (1.1 + adapt * 0.05)
+
+        # 玩家习惯方向加权
+        habit_dir = self.learning.get_player_habit_direction()
+        if habit_dir:
+            result += self._evaluate_habit_threat(board, habit_dir)
+
+        return result
 
     def _evaluate_habit_threat(self, board, habit_dir):
         """根据玩家习惯方向评估威胁并加权"""

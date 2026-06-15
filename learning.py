@@ -43,6 +43,7 @@ class Learning:
         with open(self.data_path, "w", encoding="utf-8") as f:
             json.dump(self.data, f, ensure_ascii=False, indent=2)
 
+    # 对局结束后进行学习
     def record_game(self, game, difficulty, player_first):
         """对局结束后记录学习数据"""
         self.data["total_games"] += 1

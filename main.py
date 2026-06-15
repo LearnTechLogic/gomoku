@@ -72,7 +72,7 @@ def run_main_menu(gui):
                         return result
                 elif buttons["history"].collidepoint(event.pos):
                     run_history_viewer(gui)
-        gui.clock.tick(30)
+        gui.clock.tick(60)
 
 
 # ── 设置菜单 ──
